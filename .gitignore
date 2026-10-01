@@ -1,0 +1,35 @@
+# ---- 第三方原仓库克隆（仅作改造参考，不纳入本仓库；其自带 .git）----
+original-repo/
+
+# ---- Rust / Tauri ----
+**/target/
+apps/desktop/src-tauri/target/
+
+# ---- Node ----
+**/node_modules/
+apps/desktop/node_modules/
+
+# ---- Tauri 生成 ----
+**/gen/
+
+# ---- 构建产物（不提交二进制/安装包）----
+**/*.exe
+**/*.msi
+**/*.nsis.zip
+apps/desktop/src-tauri/target/
+
+# ---- 本地运行数据 / 凭据（绝不上传）----
+**/NotionProjectCards/
+*.window-state.json
+
+# ---- 临时/诊断 ----
+*.ps1.bak
+shot-*.png
+cdp-*.mjs
+*.log
+
+# ---- 系统/编辑器 ----
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

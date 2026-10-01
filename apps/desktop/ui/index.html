@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Notion 项目面板</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="panel">
+      <header id="topbar" data-tauri-drag-region data-drag>
+        <div class="top-left">
+          <h1 class="title" data-tauri-drag-region data-drag>项目总览</h1>
+        </div>
+        <div class="top-right">
+          <button id="btn-lock" class="round-btn" title="锁定窗口（防止误拖动和缩放）" data-no-drag>
+            <span id="lock-icon">&#128274;</span>
+          </button>
+          <button id="btn-pin" class="chip-btn" title="窗口置顶" data-no-drag>
+            <span class="chip-icon">&#9633;</span> 置顶
+          </button>
+          <button class="view-tab chip-btn" data-view="projects" data-no-drag>项目</button>
+          <button class="view-tab chip-btn active" data-view="daily" data-no-drag>日常<span class="v-badge" id="badge-daily">–</span></button>
+          <span id="updated-label" class="updated">—</span>
+          <button id="btn-refresh" class="round-btn" title="刷新" data-no-drag>&#8635;</button>
+          <button id="btn-settings" class="round-btn" title="设置" data-no-drag>&#9881;</button>
+          <button id="btn-minimize" class="round-btn" title="最小化到托盘" data-no-drag>&#8212;</button>
+          <button id="btn-close" class="round-btn close" title="退出" data-no-drag>&#10005;</button>
+        </div>
+      </header>
+
+      <main id="cards">
+        <!-- 项目视图 -->
+        <section class="v-pane" id="pane-projects">
+          <div class="hint">正在读取项目…</div>
+        </section>
+
+        <!-- 日常视图：今日和近期同屏左右分栏 -->
+        <section class="v-pane on" id="pane-daily">
+          <div class="daily-cols" id="daily-cols">
+            <div class="daily-col" id="today-col">
+              <div class="daily-col-head">今日</div>
+              <div id="today-list" class="daily-scroll"><div class="hint">读取中…</div></div>
+            </div>
+            <div class="daily-col" id="soon-col">
+              <div class="daily-col-head">近期</div>
+              <div id="soon-list" class="daily-scroll"><div class="hint">读取中…</div></div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer id="statusbar">
+        <span id="conn-dot" class="conn-dot"></span>
+        <span id="conn-text" class="conn-text">初始化…</span>
+        <span id="spacer" class="spacer"></span>
+        <span id="src-badge" class="src-badge"></span>
+        <button id="btn-footer-settings" class="ghost-btn" data-no-drag>设置</button>
+      </footer>
+    </div>
+
+    <!-- 设置弹窗 -->
+    <div class="overlay" id="settings-overlay">
+      <div class="modal">
+        <h3>面板设置</h3>
+        <div class="modal-scroll">
+          <div class="setup-help">
+            <div class="setup-title">第一次使用，只需 3 步（只读，不能改你的 Notion）：</div>
+            <ol class="setup-steps">
+              <li>点右侧按钮打开 Notion 集成页 → <b>新建集成</b>，名字随意（如“桌面项目面板”），能力只勾“<b>读取内容</b>”，保存后复制那串 <b>ntn_/secret_ 开头</b>的密钥。
+                <button type="button" class="help-link" id="btn-open-integrations">打开 Notion 集成管理页 ↗</button>
+              </li>
+              <li>把密钥粘贴到下面输入框。</li>
+              <li>在 Notion 打开「<b>项目库</b>」→ 右上角 <b>···</b> → <b>连接 / 添加连接</b> → 选刚建的集成。</li>
+            </ol>
+          </div>
+
+          <label>只读密钥（仅保存在 Windows 凭据管理器，不写明文）</label>
+          <div class="token-row">
+            <input type="password" id="cfg-token" placeholder="可直接粘贴，或点右侧按钮从剪贴板读取" autocomplete="off" />
+            <button id="btn-paste-token" type="button" class="small-btn primary-soft">从剪贴板读取</button>
+            <button id="btn-clear-token" type="button" class="small-btn">清除</button>
+          </div>
+          <div id="token-state" class="field-hint"></div>
+
+          <label>数据库（已预填「项目库」；要换库时可直接粘贴网址或 32 位 ID）</label>
+          <input type="text" id="cfg-database" placeholder="粘贴数据库网址或 ID" />
+
+          <div class="switch-row">
+            <label class="switch-label">开机自动启动</label>
+            <input type="checkbox" id="cfg-autostart" />
+          </div>
+          <div class="switch-row">
+            <label class="switch-label">演示模式（使用示例数据，不联网）</label>
+            <input type="checkbox" id="cfg-demo" />
+          </div>
+          <div class="switch-row">
+            <label class="switch-label">显示已完成项目（默认隐藏）</label>
+            <input type="checkbox" id="cfg-show-done" />
+          </div>
+
+          <label>自动刷新间隔（分钟，1–1440）</label>
+          <input type="number" id="cfg-interval" min="1" max="1440" value="5" />
+
+          <details>
+            <summary>数据库列名映射（适配现有库，通常无需修改）</summary>
+            <div class="map-grid">
+              <label>名称<input type="text" data-field="name" /></label>
+              <label>状态<input type="text" data-field="status" /></label>
+              <label>当前阶段<input type="text" data-field="stage" /></label>
+              <label>下一步<input type="text" data-field="nextStep" /></label>
+              <label>最近决策列<input type="text" data-field="decision" /></label>
+              <label>更新时间列<input type="text" data-field="updatedAt" /></label>
+              <label>主页链接列<input type="text" data-field="homeUrl" /></label>
+              <label>当前设计列<input type="text" data-field="docUrl" /></label>
+              <label>讨论记录列<input type="text" data-field="discussUrl" /></label>
+              <label>领域/标签列<input type="text" data-field="tags" /></label>
+              <label>显示开关列(checkbox)<input type="text" data-field="visible" /></label>
+              <label>排序列(number)<input type="text" data-field="priority" /></label>
+            </div>
+          </details>
+
+          <div class="field-hint" id="data-dir"></div>
+          <div class="field-hint danger" id="settings-error"></div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="settings-cancel">取消</button>
+          <button type="button" class="primary" id="settings-save">保存并刷新</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="app.js" defer></script>
+  </body>
+</html>
