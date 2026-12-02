@@ -7,6 +7,14 @@ let pinned = false;
 let lastProjects = [];
 let lastTasks = [];
 let activeView = "daily";
+const taskWrites = new Map();
+const taskVersions = new Map();
+const taskErrors = new Map();
+let projectsRenderKey = null;
+let tasksRenderKey = null;
+let projectSource = null;
+let taskSource = null;
+let deferredProjects = null;
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -136,8 +144,19 @@ function renderCard(p) {
 
 function renderProjects(result) {
   const host = document.getElementById("pane-projects");
-  host.innerHTML = "";
   const list = result.projects || [];
+  const key = JSON.stringify([list, result.error || ""]);
+  document.getElementById("updated-label").textContent = result.updatedAt
+    ? "更新于 " + result.updatedAt : "—";
+  // Retain nodes, scroll and any active drag when a refresh has no visual change.
+  if (drag.active) {
+    deferredProjects = result;
+    return;
+  }
+  if (key === projectsRenderKey) return;
+  projectsRenderKey = key;
+  const scrollTop = host.scrollTop;
+  host.innerHTML = "";
   lastProjects = list;
   if (!list.length) {
     host.appendChild(
@@ -150,6 +169,7 @@ function renderProjects(result) {
     ? "更新于 " + result.updatedAt
     : "—";
   bindProjectDragSort(host);
+  host.scrollTop = scrollTop;
 }
 
 /* ---------- 任务行（今日 / 近期通用） ---------- */
@@ -158,8 +178,10 @@ function taskRow(t) {
   row.dataset.id = t.id;
 
   // 勾选完成
-  const check = el("span", "t-check" + (/完成|done/.test(t.status) ? " done" : ""));
+  const check = el("button", "t-check" + (/完成|done/.test(t.status) ? " done" : ""));
+  check.type = "button";
   check.title = /完成|done/.test(t.status) ? "标记为未完成" : "标记完成";
+  check.setAttribute("aria-label", check.title);
   check.addEventListener("click", (e) => {
     e.stopPropagation();
     toggleTaskDone(t, check, row);
@@ -189,6 +211,7 @@ function taskRow(t) {
 
   row.appendChild(statusDot(t.status));
   row.appendChild(main);
+  applyTaskFeedback(row, t.id);
   return row;
 }
 
@@ -207,23 +230,76 @@ function assigneeClass(name) {
   return "";
 }
 
-async function toggleTaskDone(t, check, row) {
-  const makeDone = !/完成|done/.test(t.status);
-  try {
-    await invoke("set_task_status", {
-      taskId: t.id,
-      status: makeDone ? "完成" : "待处理",
-    });
-    t.status = makeDone ? "完成" : "待处理";
-    check.classList.toggle("done", makeDone);
-    check.title = makeDone ? "标记为未完成" : "标记完成";
-    const name = row.querySelector(".t-name");
-    if (name) name.classList.toggle("done", makeDone);
-  } catch (e) {
-    alert("更新状态失败：" + (typeof e === "string" ? e : e?.message || String(e)));
+function applyTaskFeedback(row, id) {
+  const pending = taskWrites.has(id);
+  const error = taskErrors.get(id);
+  const check = row.querySelector(".t-check");
+  row.classList.toggle("pending", pending);
+  row.setAttribute("aria-busy", String(pending));
+  check.disabled = pending;
+  check.setAttribute("aria-label", pending ? "正在同步状态" : check.title);
+  let feedback = row.querySelector(".t-feedback");
+  if (!pending && !error) {
+    if (feedback) feedback.remove();
+    return;
+  }
+  if (!feedback) {
+    feedback = el("div", "t-feedback");
+    feedback.setAttribute("role", "status");
+    row.querySelector(".t-main").appendChild(feedback);
+  }
+  feedback.classList.toggle("error", !!error && !pending);
+  feedback.textContent = pending ? "同步中…" : "同步失败，点击方框重试";
+  feedback.title = error || "正在等待 Notion 确认";
+}
+
+function updateTaskFeedback(id) {
+  for (const row of document.querySelectorAll(".task")) {
+    if (row.dataset.id === id) applyTaskFeedback(row, id);
   }
 }
 
+async function toggleTaskDone(t) {
+  if (taskWrites.has(t.id)) return;
+  const current = lastTasks.find((item) => item.id === t.id) || t;
+  const status = /完成|done/.test(current.status) ? "待处理" : "完成";
+  taskWrites.set(t.id, status);
+  taskVersions.set(t.id, (taskVersions.get(t.id) || 0) + 1);
+  taskErrors.delete(t.id);
+  updateTaskFeedback(t.id); // Synchronous feedback, before the first await.
+  try {
+    await invoke("set_task_status", { taskId: t.id, status });
+    t.status = status;
+    lastTasks = lastTasks.map((item) => item.id === t.id ? { ...item, status } : item);
+    taskWrites.delete(t.id);
+    taskVersions.set(t.id, (taskVersions.get(t.id) || 0) + 1);
+    renderTasks(lastTasks); // Update grouping, badge and status dot together.
+  } catch (e) {
+    taskErrors.set(t.id, typeof e === "string" ? e : e?.message || String(e));
+  } finally {
+    taskWrites.delete(t.id);
+    updateTaskFeedback(t.id);
+  }
+}
+
+function mergeRefreshedTasks(tasks, versions, pendingAtStart) {
+  const current = new Map(lastTasks.map((t) => [t.id, t]));
+  const protectedIds = new Set([...pendingAtStart, ...taskWrites.keys()]);
+  for (const [id, version] of taskVersions) {
+    if (version !== (versions.get(id) || 0)) protectedIds.add(id);
+  }
+  const seen = new Set();
+  const merged = tasks.map((task) => {
+    seen.add(task.id);
+    return protectedIds.has(task.id) && current.has(task.id)
+      ? { ...task, status: current.get(task.id).status } : task;
+  });
+  // A stale response may omit a just-completed task entirely.
+  for (const id of protectedIds) {
+    if (!seen.has(id) && current.has(id)) merged.push(current.get(id));
+  }
+  return merged;
+}
 async function deleteTask(id, name) {
   if (!window.confirm(`确定删除「${name}」？该事项会在 Notion 中被归档。`)) return;
   try {
@@ -321,8 +397,17 @@ function renderSoon(tasks) {
 /* ---------- 任务总渲染 ---------- */
 function renderTasks(tasks) {
   lastTasks = tasks;
+  const key = JSON.stringify([todayIso(), tasks]);
+  if (key === tasksRenderKey) return;
+  tasksRenderKey = key;
+  const todayHost = document.getElementById("today-list");
+  const soonHost = document.getElementById("soon-list");
+  const todayScroll = todayHost.scrollTop;
+  const soonScroll = soonHost.scrollTop;
   renderToday(tasks);
   renderSoon(tasks);
+  todayHost.scrollTop = todayScroll;
+  soonHost.scrollTop = soonScroll;
   const todayStr = todayIso();
   const todayCount = tasks.filter(
     (t) =>
@@ -558,6 +643,17 @@ function bindProjectDragSort(host) {
     drag.card = null;
     drag.moved = false;
     if (wasMoved && h) persistOrder(h);
+    if (deferredProjects) {
+      const result = deferredProjects;
+      deferredProjects = null;
+      // Apply fresh card content after dragging; retain the user's chosen order.
+      if (wasMoved && h) {
+        const order = new Map([...h.querySelectorAll(".card")].map((c, i) => [c.dataset.id, i]));
+        result.projects = [...(result.projects || [])].sort((a, b) =>
+          (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
+      }
+      renderProjects(result);
+    }
   };
   document.addEventListener("mouseup", endDrag);
 }
@@ -598,29 +694,57 @@ async function persistOrder(host) {
 }
 
 /* ---------- 刷新 ---------- */
+function updateRefreshStatus() {
+  const entries = [["项目", projectSource], ["事项", taskSource]];
+  const labels = { live: "实时", cache: "缓存", mock: "示例", loading: "读取中", error: "读取失败" };
+  if (entries.every(([, result]) => result?.source === "live")) {
+    setStatus({ source: "live" });
+    return;
+  }
+  const failed = entries.some(([, result]) => result?.source === "error");
+  setStatus({
+    source: failed ? "error" : "cache",
+    error: entries.map(([name, result]) => name + "：" +
+      (labels[result?.source] || "未读取") + (result?.error ? "（" + result.error + "）" : "")).join(" · "),
+  });
+  document.getElementById("conn-text").textContent = entries.map(([name, result]) =>
+    name + "：" + (labels[result?.source] || "未读取")).join(" · ");
+  document.getElementById("src-badge").textContent = failed ? "错误" : "混合";
+}
+
 async function refresh() {
   if (refreshing) return;
   refreshing = true;
   const btn = document.getElementById("btn-refresh");
   btn.classList.add("spinning");
   btn.disabled = true;
+  const versions = new Map(taskVersions);
+  const pendingAtStart = new Set(taskWrites.keys());
+  projectSource = { source: "loading" };
+  taskSource = { source: "loading" };
+  updateRefreshStatus();
+  const fetchPart = async (command, apply, setSource) => {
+    try {
+      const result = await invoke(command);
+      apply(result);
+      setSource(result);
+    } catch (e) {
+      setSource({ source: "error", error: typeof e === "string" ? e : e?.message || String(e) });
+    }
+    updateRefreshStatus();
+  };
   try {
-    const projResult = await invoke("refresh_projects");
-    renderProjects(projResult);
-    setStatus(projResult);
-
-    const taskResult = await invoke("refresh_tasks");
-    renderTasks(taskResult.tasks || []);
-  } catch (e) {
-    const msg = typeof e === "string" ? e : e?.message || String(e);
-    setStatus({ source: "error", error: msg });
+    await Promise.all([
+      fetchPart("refresh_projects", renderProjects, (r) => { projectSource = r; }),
+      fetchPart("refresh_tasks", (r) => renderTasks(mergeRefreshedTasks(r.tasks || [], versions, pendingAtStart)),
+        (r) => { taskSource = r; }),
+    ]);
   } finally {
     refreshing = false;
     btn.disabled = false;
     btn.classList.remove("spinning");
   }
 }
-
 function scheduleRefresh() {
   if (timerId) clearInterval(timerId);
   const minutes = Math.max(1, settings?.refreshMinutes || 5);
